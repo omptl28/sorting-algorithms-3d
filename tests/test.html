@@ -1,0 +1,311 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <title>Sorting Algorithms in 3D: tests</title>
+    <!-- Unit tests for the parts that do not need WebGL: the step recorder
+         (all five sorts, including merge sort's rows in front of the array), the quiz
+         questions, the presets and number parser, the animator (including
+         step back), the Bézier curve and the note mapping for the sounds.
+         Open this file in a browser; every line should say PASS. -->
+    <script src="../Common/MV.js"></script>
+    <script src="../js/sorts.js"></script>
+    <script src="../js/arrays.js"></script>
+    <script src="../js/animator.js"></script>
+    <script src="../js/audio.js"></script>
+    <style>
+        body { font-family: -apple-system, "Segoe UI", Roboto, Arial, sans-serif; margin: 24px; color: #1d2433; }
+        h1 { font-size: 20px; }
+        #summary { font-size: 16px; font-weight: 700; margin: 12px 0; }
+        .pass { color: #1b7f3b; }
+        .fail { color: #b3261e; font-weight: 700; }
+        li { margin: 2px 0; font-family: Menlo, Consolas, monospace; font-size: 13px; }
+    </style>
+</head>
+<body>
+    <h1>Sorting Algorithms in 3D: unit tests</h1>
+    <div id="summary"></div>
+    <ul id="results"></ul>
+
+<script>
+"use strict";
+
+const results = [];
+function check(name, ok, detail) {
+    results.push({ name, ok: !!ok, detail: detail || "" });
+}
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const ALGOS = ["bubble", "insertion", "selection", "quick", "merge"];
+const PRESETS = ["random", "reversed", "nearly", "few", "sorted"];
+
+// Replay a recording on a copy of the input: swaps, and merge sort's rows
+// (split brings a[lo..hi] one row forward, move takes one value one row back).
+// Returns the final array, or null if a step used an empty place or left a
+// bar in a row in front of the array.
+function makeRows(input) {
+    const rows = [input.slice()];
+    for (let r = 1; r <= Sorts.mergeLevels(input.length); r++) rows.push(input.map(() => null));
+    return rows;
+}
+function applyStep(rows, s) {
+    const a = rows[0];
+    if (s.type === "swap") [a[s.i], a[s.j]] = [a[s.j], a[s.i]];
+    if (s.type === "compare") { const r = rows[s.row || 0]; if (!r || r[s.i] === null || r[s.j] === null) return false; }
+    if (s.type === "split") {
+        const from = rows[s.level], to = rows[s.level + 1];
+        if (!to) return false;
+        for (let k = s.lo; k <= s.hi; k++) { if (from[k] === null || to[k] !== null) return false; to[k] = from[k]; from[k] = null; }
+    }
+    if (s.type === "move") {
+        const from = rows[s.level], to = rows[s.level - 1];
+        if (!from || !to || from[s.from] === null || to[s.to] !== null) return false;
+        to[s.to] = from[s.from]; from[s.from] = null;
+    }
+    return true;
+}
+function replay(input, steps) {
+    const rows = makeRows(input);
+    for (const s of steps) if (!applyStep(rows, s)) return null;
+    return rows.slice(1).every(r => r.every(v => v === null)) ? rows[0] : null;
+}
+
+// 1. Replaying the recorded steps on the input gives the sorted array,
+//    every step uses valid indices, every index is marked sorted, and the
+//    recording ends with "done".
+ALGOS.forEach(algo => {
+    let runs = 0, bad = [];
+    PRESETS.forEach(preset => {
+        [2, 3, 5, 12, 40].forEach(n => {
+            for (let rep = 0; rep < 5; rep++) {
+                const input = Arrays.preset(preset, n);
+                const { steps, result } = Sorts.record(algo, input);
+                const a = replay(input, steps) || [];
+                const marked = new Set();
+                let valid = true;
+                steps.forEach(s => {
+                    if (s.type === "sorted") marked.add(s.i);
+                    ["i", "j", "lo", "hi", "from", "to"].forEach(key => {
+                        if (key in s && (s[key] < 0 || s[key] >= input.length)) valid = false;
+                    });
+                });
+                const ref = input.slice().sort((x, y) => x - y);
+                const ok = same(a, ref) && same(result, ref) && valid &&
+                           marked.size === input.length && steps[steps.length - 1].type === "done";
+                runs++;
+                if (!ok) bad.push(`${preset}/${n}: [${input}]`);
+            }
+        });
+    });
+    check(`${algo}: ${runs} recordings sort correctly and mark every bar`, bad.length === 0, bad.slice(0, 3).join("; "));
+});
+
+// 2. Known step counts for the small example 5, 2, 9, 1, 6, 3
+(function () {
+    const counts = algo => {
+        const st = Sorts.record(algo, [5, 2, 9, 1, 6, 3]).steps;
+        return [st.filter(s => s.type === "compare").length, st.filter(s => s.type === "swap").length,
+                st.filter(s => s.type === "move").length, st.filter(s => s.type === "split").length];
+    };
+    // bubble: 5+4+3+2+1 compares at most; 8 inversions -> 8 swaps
+    check("bubble on 5,2,9,1,6,3: 8 swaps (= number of inversions)", counts("bubble")[1] === 8, counts("bubble"));
+    check("insertion on 5,2,9,1,6,3: 8 swaps (= number of inversions)", counts("insertion")[1] === 8, counts("insertion"));
+    check("selection on 5,2,9,1,6,3: 15 compares (n(n-1)/2)", counts("selection")[0] === 15, counts("selection"));
+    check("bubble on sorted input stops after one pass (n-1 compares)",
+          Sorts.record("bubble", [1, 2, 3, 4, 5]).steps.filter(s => s.type === "compare").length === 4);
+    check("merge on 5,2,9,1,6,3: 11 compares, 5 splits forward and 16 moves back (6 + 3+3 + 2+2)",
+          counts("merge")[0] === 11 && counts("merge")[2] === 16 && counts("merge")[3] === 5, counts("merge"));
+
+    // merge sort: bars never come forward more than ceil(log2 n) rows
+    let deepest = 0, rowsOk = true;
+    [2, 3, 5, 8, 13, 40].forEach(n => {
+        const st = Sorts.record("merge", Arrays.preset("random", n)).steps;
+        st.forEach(s => { if (s.type === "split") deepest = Math.max(deepest, s.level + 1); });
+        if (Math.max(0, ...st.filter(s => s.type === "split").map(s => s.level + 1)) !== Sorts.mergeLevels(n)) rowsOk = false;
+    });
+    check("merge: the bars come forward exactly ceil(log2 n) rows (n = 2, 3, 5, 8, 13, 40)", rowsOk);
+
+    // merge sort never needs more than n * ceil(log2 n) comparisons
+    let worst = true;
+    for (let r = 0; r < 200; r++) {
+        const n = 2 + (r % 39), input = Arrays.preset("random", n);
+        const c = Sorts.record("merge", input).steps.filter(s => s.type === "compare").length;
+        if (c > n * Math.ceil(Math.log2(n))) worst = false;
+    }
+    check("merge: at most n·ceil(log2 n) compares on 200 random arrays", worst);
+})();
+
+// 2b. Quiz mode: the right answer always matches what the recording does next
+(function () {
+    const bad = {};
+    ["bubble", "insertion", "selection", "merge"].forEach(algo => bad[algo] = 0);
+    for (let r = 0; r < 150; r++) {
+        const input = Arrays.preset(r % 2 ? "random" : "few", 3 + (r % 20));
+        Object.keys(bad).forEach(algo => {
+            const steps = Sorts.record(algo, input).steps;
+            const rows = makeRows(input);
+            steps.forEach((s, k) => {
+                const next = steps[k + 1];
+                if (s.type === "compare") {
+                    const q = Sorts.quizQuestion(algo, s, rows[s.row || 0]);
+                    const yes = q.answer === 0;
+                    let actual;
+                    if (algo === "bubble" || algo === "insertion") actual = next.type === "swap";
+                    else if (algo === "merge") actual = next.from === s.i;          // left value goes first
+                    else if (next.type === "compare") actual = next.i === s.j;     // selection: new minimum
+                    else if (next.type === "swap") actual = next.j === s.j;
+                    else actual = false;
+                    if (yes !== actual) bad[algo]++;
+                }
+                applyStep(rows, s);
+            });
+        });
+    }
+    Object.keys(bad).forEach(algo =>
+        check(`quiz (${algo}): the answer matches the next recorded step every time`, bad[algo] === 0, bad[algo] + " wrong"));
+    const q = Sorts.quizQuestion("quick", { type: "compare", i: 0, j: 2 }, [3, 9, 5]);
+    check("quiz (quick): a value below the pivot goes to the left side", q.answer === 0);
+})();
+
+// 3. Parsing the user's own numbers
+(function () {
+    const ok = (text, expect) => {
+        const r = Arrays.parseValues(text);
+        check(`parse "${text}" -> [${expect}]`, same(r.values, expect), r.error);
+    };
+    const err = (text) => {
+        const r = Arrays.parseValues(text);
+        check(`parse "${text}" -> error`, !!r.error && !r.values, r.error);
+    };
+    ok("5, 2, 9, 1", [5, 2, 9, 1]);
+    ok("5 2 9 1", [5, 2, 9, 1]);
+    ok(" 7;3\n8 ,, 2 ", [7, 3, 8, 2]);
+    ok("99,1", [99, 1]);
+    err("");
+    err("5");
+    err("5, x, 9");
+    err("5, 2.5, 9");
+    err("0, 4, 6");
+    err("100, 4");
+    err("-3, 4");
+    err(Array(41).fill(5).join(","));
+    check("presets give the requested size", PRESETS.every(p => Arrays.preset(p, 17).length === 17));
+    check("presets stay in 1..99", PRESETS.every(p => Arrays.preset(p, 40).every(v => v >= 1 && v <= 99)));
+    check("reversed preset is strictly decreasing", (() => {
+        const a = Arrays.preset("reversed", 40);
+        return a.every((v, i) => i === 0 || v < a[i - 1]);
+    })());
+})();
+
+// 4. Animator: playing to the end, per-bar counts, and step back (jumpTo)
+(function () {
+    ALGOS.forEach(algo => {
+        const an = new SortAnimator();
+        const input = Arrays.preset("random", 15);
+        an.reset(input, algo);
+        an.play();
+        let g = 0;
+        while (!an.done && g++ < 100000) an.update(0.1, 0.01);
+        const vals = an.slots.map(b => b.value);
+        const perBarCompares = an.slots.reduce((s, b) => s + b.compares, 0);
+        const perBarSwaps = an.slots.reduce((s, b) => s + b.swaps, 0);
+        const perBarMoves = an.slots.reduce((s, b) => s + b.moves, 0);
+        check(`${algo}: animator ends sorted, all bars marked sorted, rows in front empty`,
+              same(vals, input.slice().sort((x, y) => x - y)) && an.slots.every(b => b.sorted) &&
+              an.rows.slice(1).every(r => r.every(b => b === null)));
+        check(`${algo}: per-bar counts add up (2 per compare, 2 per swap, 1 per move)`,
+              perBarCompares === 2 * an.comparisons && perBarSwaps === 2 * an.swaps && perBarMoves === an.moves);
+
+        // jumpTo(k) must give the same state as playing the first k steps
+        let mismatch = null;
+        for (let k = 0; k <= an.steps.length; k += 2) {
+            an.jumpTo(k);
+            const ids = () => an.rows.map(r => r.map(b => b ? b.id : "-").join()).join("|");
+            const jump = [ids(), an.comparisons, an.swaps, an.moves, an.line];
+            an.jumpTo(0);
+            an.stepTarget = k;
+            let guard = 0;
+            while (an.index < k && guard++ < 100000) an.update(0.05, 0.01);
+            const played = [ids(), an.comparisons, an.swaps, an.moves, an.line];
+            if (!same(jump, played)) { mismatch = k; break; }
+        }
+        check(`${algo}: step back (jumpTo) matches forward playback at every 2nd step`, mismatch === null, "k = " + mismatch);
+    });
+
+    const an = new SortAnimator();
+    an.reset([3, 1, 2], "bubble");
+    an.stepBack();
+    check("step back at the very start does nothing", an.index === 0 && !an.current);
+    an.stepOnce();
+    an.update(0.001, 1);            // part-way into step 0
+    an.stepBack();
+    check("step back during a step returns to that step's start", an.index === 0 && !an.current && an.comparisons === 0);
+    check("maxValue is the tallest value", an.maxValue === 3);
+
+    // merge sort keeps equal values in their starting order (it is stable)
+    const m = new SortAnimator();
+    m.reset([4, 2, 4, 1, 2, 4], "merge");
+    m.play();
+    let g = 0;
+    while (!m.done && g++ < 100000) m.update(0.1, 0.01);
+    const order = v => m.slots.filter(b => b.value === v).map(b => b.id).join();
+    check("merge sort is stable: equal values keep their starting order", order(4) === "0,2,5" && order(2) === "1,4");
+
+    // quiz gate: playback waits before a compare until release()
+    const qa = new SortAnimator();
+    qa.reset([3, 1, 2], "bubble");
+    qa.gate = (step) => step.type === "compare";
+    qa.play();
+    qa.update(1, 0.01);
+    const held = qa.waiting && qa.index === 0 && !qa.current;
+    qa.release();
+    qa.update(0.001, 1);
+    check("quiz gate holds playback before a compare until it is answered", held && qa.current && qa.current.type === "compare");
+})();
+
+// 5. Bézier curve and swap paths
+(function () {
+    const p0 = vec3(0, 0, 0), p1 = vec3(0, 0, 2), p2 = vec3(4, 0, 2), p3 = vec3(4, 0, 0);
+    const near = (a, b) => Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1]) + Math.abs(a[2] - b[2]) < 1e-9;
+    check("bezier3(t=0) = P0 and bezier3(t=1) = P3", near(bezier3(p0, p1, p2, p3, 0), p0) && near(bezier3(p0, p1, p2, p3, 1), p3));
+    check("bezier3(t=0.5) = (P0 + 3P1 + 3P2 + P3) / 8", near(bezier3(p0, p1, p2, p3, 0.5), vec3(2, 0, 1.5)));
+    const an = new SortAnimator();
+    an.reset([2, 1], "bubble");
+    an.current = { type: "swap", i: 0, j: 1 };
+    const paths = an.swapPaths();
+    check("swap paths: one bar goes in front (+z), the other behind (-z)", paths.front[1][2] > 0 && paths.back[1][2] < 0);
+    const ma = new SortAnimator();
+    ma.reset([4, 3, 2, 1], "merge");
+    ma.current = { type: "move", from: 3, to: 2, level: 2 };
+    const mp = ma.movePath();
+    check("merge move: the bar leaves its row backwards, slides sideways, ends one row back",
+          mp[1][0] === mp[0][0] && mp[0][2] === ma.rowZ(2) && mp[3][2] === ma.rowZ(1) &&
+          mp[1][2] < mp[0][2] && mp[1][2] > mp[3][2]);
+    check("merge rows come towards the viewer, a bit closer together for long arrays",
+          ma.rowZ(1) > ma.rowZ(0) && new SortAnimator().levelGap >= 1.0 &&
+          (() => { const b = new SortAnimator(); b.reset(Arrays.preset("random", 40), "merge"); return b.levelGap < ma.levelGap; })());
+})();
+
+// 6. Sound: taller bars get higher notes
+(function () {
+    let rising = true;
+    for (let v = 2; v <= 99; v++) if (SortAudio.noteFor(v, 99) < SortAudio.noteFor(v - 1, 99)) rising = false;
+    check("note pitch never goes down as the value goes up", rising);
+    check("notes stay between 220 Hz and 1760 Hz",
+          SortAudio.noteFor(1, 99) >= 220 && SortAudio.noteFor(99, 99) <= 1760);
+})();
+
+// ---- show the results
+const passed = results.filter(r => r.ok).length;
+document.getElementById("summary").textContent = `${passed} / ${results.length} tests passed`;
+document.getElementById("summary").className = passed === results.length ? "pass" : "fail";
+const list = document.getElementById("results");
+results.forEach(r => {
+    const li = document.createElement("li");
+    li.className = r.ok ? "pass" : "fail";
+    li.textContent = (r.ok ? "PASS  " : "FAIL  ") + r.name + (r.ok || !r.detail ? "" : "   (" + r.detail + ")");
+    list.appendChild(li);
+});
+window.testResults = { passed, total: results.length, results };
+</script>
+</body>
+</html>

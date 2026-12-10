@@ -14,6 +14,7 @@
 
 /* ---- Page frame: full-height column ---- */
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }   /* hidden always wins over display rules below */
 
 html, body {
     margin: 0;
@@ -106,7 +107,7 @@ main {
     flex-shrink: 0;
     background: var(--panel);
     border-left: 1px solid var(--border);
-    padding: 14px 16px;
+    padding: 10px 16px;
     overflow-y: auto;
 }
 
@@ -119,8 +120,8 @@ main {
 /* Pseudocode list; the running line gets the .active highlight (set in panel.js) */
 .pseudocode {
     list-style: none;
-    margin: 0 0 14px;
-    padding: 8px 0;
+    margin: 0 0 10px;
+    padding: 6px 0;
     background: #f3f5f9;
     border-radius: 6px;
     font-family: Consolas, Menlo, monospace;
@@ -129,7 +130,7 @@ main {
 
 .pseudocode li {
     white-space: pre;
-    padding: 2px 10px;
+    padding: 1px 10px;
     border-left: 3px solid transparent;
 }
 
@@ -142,9 +143,9 @@ main {
 /* Three counters side by side: comparisons, swaps, step */
 .stats {
     display: grid;
-    grid-template-columns: repeat(3, 1fr);
+    grid-template-columns: 1fr 1fr 1.3fr;   /* the step counter needs a little more room */
     gap: 8px;
-    margin-bottom: 14px;
+    margin-bottom: 10px;
 }
 
 .stats > div {
@@ -156,17 +157,21 @@ main {
 }
 
 .stats .label { font-size: 11px; color: var(--muted); }
-.stats .value { font-size: 18px; font-weight: 700; color: var(--navy); }
+.stats .value { font-size: 18px; font-weight: 700; color: var(--navy); white-space: nowrap; }
 
-/* Colour legend; each .chip is a small coloured square */
+/* Colour legend in two columns; each .chip is a small coloured square */
 .legend {
     list-style: none;
     margin: 0;
     padding: 0;
-    font-size: 12.5px;
+    font-size: 11.5px;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 2px 8px;
 }
 
-.legend li { display: flex; align-items: center; gap: 8px; margin: 4px 0; }
+.legend li { display: flex; align-items: center; gap: 6px; margin: 2px 0; }
+.legend .chip { flex-shrink: 0; }
 .chip { width: 14px; height: 14px; border-radius: 3px; display: inline-block; }
 
 /* ---- Control bar at the bottom; groups wrap onto a second line on narrow screens ---- */
@@ -209,6 +214,180 @@ button.primary { background: var(--orange); border-color: var(--orange); color: 
 
 input[type="range"] { width: 90px; cursor: pointer; }
 
+button:disabled { opacity: 0.45; cursor: default; border-color: var(--border); }
+
+/* ---- Side panel cards: numbers to sort, selected bar, display and sound ---- */
+.card {
+    background: #f3f5f9;
+    border-radius: 8px;
+    padding: 8px 12px;
+    margin-bottom: 9px;
+}
+
+.card h3 {
+    margin: 0 0 6px;
+    font-size: 13px;
+    color: var(--navy);
+}
+
+.values-form { display: flex; gap: 6px; }
+
+.values-form input {
+    flex: 1;
+    min-width: 0;
+    font: inherit;
+    padding: 6px 8px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+}
+
+.values-form input:focus { outline: 2px solid var(--blue); outline-offset: -1px; }
+
+.hint { font-size: 11.5px; color: var(--muted); margin: 5px 0 6px; }
+.hint.error { color: #b3261e; font-weight: 600; }
+
+/* a label with its control on the same line (preset menu, volume, background) */
+.row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 12.5px;
+    margin-top: 6px;
+}
+
+.row select { font: inherit; font-size: 12.5px; max-width: 190px; }
+
+.check {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12.5px;
+    margin: 2px 0;
+    cursor: pointer;
+}
+
+.pick-info { font-size: 12.5px; line-height: 1.45; }
+
+/* legend chips for the GA3 features */
+.chip-clear { opacity: 0.5; }
+.chip-faint { opacity: 0.35; }
+.chip-ring  { border: 2px solid #ffcc1a; background: transparent; }
+
+/* ---- Value and index labels over the 3D view (placed every frame by panel.js) ---- */
+.labels {
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+    pointer-events: none;
+}
+
+.label-value, .label-index {
+    position: absolute;
+    left: 0;
+    top: 0;
+    font-size: 12px;
+    font-weight: 700;
+    white-space: nowrap;
+    will-change: transform;
+}
+
+.label-value {
+    color: var(--text);
+    background: rgba(255, 255, 255, 0.85);
+    border-radius: 4px;
+    padding: 0 4px;
+}
+
+.label-value.picked { background: #ffcc1a; }
+.label-index { color: var(--muted); font-weight: 600; font-size: 11px; }
+.labels.dense .label-value { font-size: 9.5px; padding: 0 2px; }
+
+/* ---- Dark backgrounds (arcade, city, library): lighter text over the 3D view ---- */
+.viewport.dark .help, .viewport.dark .label-index { color: #d3d9ea; }
+
+/* ---- Race mode: lane name tags and the scoreboard ---- */
+.lane-tag {
+    position: absolute;
+    left: 0;
+    top: 0;
+    white-space: nowrap;
+    font-size: 12px;
+    font-weight: 700;
+    color: #fff;
+    background: rgba(28, 46, 112, 0.88);
+    border-radius: 5px;
+    padding: 2px 7px;
+    will-change: transform;
+}
+.lane-tag.finished { background: rgba(60, 70, 90, 0.9); }
+.lane-tag.first { background: #d99a00; color: #1d2433; }
+
+.race-board { margin: 0 0 12px; }
+.race-board table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.race-board th { text-align: left; font-weight: 600; color: var(--muted); font-size: 11px; padding: 2px 3px; }
+.race-board td { padding: 4px 3px; border-top: 1px solid #eef0f5; white-space: nowrap; }
+.race-board td.num { text-align: right; font-variant-numeric: tabular-nums; font-weight: 700; color: var(--navy); }
+.race-board td.place { font-weight: 700; color: #b37e00; width: 28px; }
+.race-board td.side { color: var(--muted); font-size: 11px; width: 34px; }
+.race-board select { font: inherit; font-size: 12px; padding: 1px 2px; max-width: 92px; }
+.race-board .swatch { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 5px; }
+.race-board .bar { width: 54px; height: 7px; background: #e6e9f0; border-radius: 4px; overflow: hidden; }
+.race-board .fill { height: 100%; width: 0; }
+
+/* ---- Live comparison chart (G), top-right of the 3D view under the view badge ---- */
+.chart-card {
+    position: absolute;
+    top: 40px;
+    right: 12px;
+    width: 330px;
+    background: rgba(255, 255, 255, 0.93);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 6px 8px 4px;
+    pointer-events: none;
+}
+.chart-title { font-size: 11px; font-weight: 700; color: var(--navy); margin-bottom: 2px; }
+#chart-canvas { display: block; width: 100%; height: 150px; }
+
+/* ---- Quiz mode (Q): question box above the key help line ---- */
+.quiz {
+    position: absolute;
+    left: 50%;
+    bottom: 92px;
+    transform: translateX(-50%);
+    max-width: 86%;
+    background: rgba(255, 255, 255, 0.96);
+    border: 2px solid var(--orange);
+    border-radius: 10px;
+    padding: 10px 14px;
+    text-align: center;
+    box-shadow: 0 4px 14px rgba(20, 30, 60, 0.18);
+}
+#quiz-question { font-size: 15px; font-weight: 700; color: var(--text); }
+#quiz-question.right { color: #1b7f3b; }
+#quiz-question.wrong { color: #b3261e; }
+.quiz-buttons { display: flex; justify-content: center; align-items: center; gap: 8px; margin-top: 8px; }
+.quiz-buttons button { font-weight: 600; }
+.quiz-score { font-size: 12px; color: var(--muted); margin-left: 6px; }
+
+/* ---- Caption bar (only used when recording the demo video) ---- */
+.caption {
+    position: absolute;
+    left: 50%;
+    bottom: 34px;
+    transform: translateX(-50%);
+    max-width: 80%;
+    background: rgba(16, 24, 48, 0.86);
+    color: #fff;
+    font-size: 17px;
+    font-weight: 600;
+    padding: 8px 16px;
+    border-radius: 8px;
+    text-align: center;
+    pointer-events: none;
+}
+
 /* ---- Phones and narrow windows: stack the side panel under the 3D view ---- */
 @media (max-width: 760px) {
     main { flex-direction: column; }
@@ -217,3 +396,5 @@ input[type="range"] { width: 90px; cursor: pointer; }
     .top-left { right: 12px; }
     .help { display: none; }
 }
+.legend li.levels { grid-column: 1 / -1; gap: 3px; }
+.legend li.levels .chip:last-of-type { margin-right: 4px; }
