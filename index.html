@@ -6,13 +6,19 @@
     <title>Sorting Algorithms in 3D</title>
     <link rel="stylesheet" href="css/style.css">
 
+    <!-- =====================================================================
+         Shader 1 of 3: the main lit shader (bars, floor, markers, lines).
+         The attribute locations are fixed with layout() so that the picking
+         shader below can reuse the same vertex array objects (VAOs).
+         ===================================================================== -->
+
     <!-- Vertex shader: moves each vertex into eye space and passes the
          eye-space position and normal on for per-fragment lighting. -->
     <script id="vertex-shader" type="x-shader/x-vertex">
     #version 300 es
 
-    in vec4 aPosition;
-    in vec3 aNormal;
+    layout(location = 0) in vec4 aPosition;
+    layout(location = 1) in vec3 aNormal;
 
     uniform mat4 uModelView;
     uniform mat4 uProjection;
@@ -20,9 +26,13 @@
 
     out vec3 vPosition;   // eye-space position
     out vec3 vNormal;     // eye-space normal
+    out vec3 vObj;        // object-space position (unit box: x, z in -0.5..0.5, y in 0..1)
+    out vec3 vObjN;       // object-space normal (which face of the box)
 
     void main()
     {
+        vObj = aPosition.xyz;
+        vObjN = aNormal;
         vec4 eyePos = uModelView * aPosition;
         vPosition = eyePos.xyz;
         vNormal = normalize(uNormalMatrix * aNormal);
@@ -30,26 +40,59 @@
     }
     </script>
 
-    <!-- Fragment shader: Phong lighting (ambient + diffuse + specular) from
-         one point light, computed for every pixel. Lines (grid, swap paths)
-         set uLit = 0 and are drawn in a flat colour. -->
+    <!-- Fragment shader: Blinn-Phong lighting (ambient + diffuse + specular)
+         from one point light, computed for every pixel.
+         - uColor.a < 1 makes an object see-through (blending, set up in main.js).
+         - uHighlight brightens the bar the user picked.
+         - Lines (grid, swap paths, selection frame) set uLit = 0 and are flat.
+         - uStyle draws a themed surface pattern from the object-space position,
+           with no textures: an arcade cabinet (retro arcade), skyscraper
+           windows (night city), a grimoire's leather, gold trim and glowing
+           rune (wizard's library), and the floor's neon grid, street or magic
+           circle. uWin is the light colour of the screen / windows / runes and
+           how much of it is on: a sorted bar lights up. -->
     <script id="fragment-shader" type="x-shader/x-fragment">
     #version 300 es
-    precision mediump float;
+    precision highp float;
 
     in vec3 vPosition;
     in vec3 vNormal;
+    in vec3 vObj;
+    in vec3 vObjN;
 
-    uniform vec4 uColor;          // diffuse colour of the object
+    uniform vec4 uColor;          // diffuse colour of the object; alpha = opacity
     uniform vec3 uLightPosition;  // point light, already in eye space
     uniform int uLit;             // 1 = Phong lighting, 0 = flat colour
     uniform float uShininess;
+    uniform float uHighlight;     // 0 = normal, 1 = picked bar (brighter, warm rim)
+    uniform int uStyle;           // 0 plain, 1 skyscraper, 2 grimoire, 3 magic-circle floor, 4 street floor,
+                                  // 5 arcade cabinet, 6 neon grid floor
+    uniform vec3 uSize;           // the object's size in world units (width, height, depth)
+    uniform vec4 uWin;            // window / rune light: rgb colour, a = how much of it is on (0..1)
+    uniform float uSeed;          // a different random pattern for every bar
+    uniform float uTime;          // seconds, for flicker and glow
 
     out vec4 fColor;
 
     const float ambientStrength = 0.40;
     const vec3 lightColor = vec3(1.0, 1.0, 1.0);
     const vec3 specularColor = vec3(0.35, 0.35, 0.35);
+    const vec3 highlightColor = vec3(1.0, 0.85, 0.25);
+    const vec3 gold = vec3(0.86, 0.66, 0.26);
+
+    float hash21(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+
+    // smooth value noise, for the grimoires' leather grain
+    float vnoise(vec2 p)
+    {
+        vec2 i = floor(p), f = fract(p);
+        vec2 u = f * f * (3.0 - 2.0 * f);
+        return mix(mix(hash21(i), hash21(i + vec2(1.0, 0.0)), u.x),
+                   mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), u.x), u.y);
+    }
+
+    // thin line mask: 1 where |d| < w
+    float line(float d, float w) { return 1.0 - smoothstep(w * 0.4, w, abs(d)); }
 
     void main()
     {
@@ -58,7 +101,197 @@
             return;
         }
 
+        vec3 base = uColor.rgb;   // surface colour that the light shades
+        vec3 emit = vec3(0.0);    // light given off by the surface itself (windows, runes)
+        float shine = uShininess;
+        vec3 n = vObjN;
+        bool side = abs(n.y) < 0.5;
+
+        if (uStyle == 1) {
+            // ---- Skyscraper: dark tower tinted by the bar's state, a grid of windows.
+            // Each window is on or off at random; uWin.a = the share that is on,
+            // so a sorted tower lights up completely.
+            vec3 tower = mix(vec3(0.07, 0.08, 0.12), uColor.rgb, 0.32);
+            base = tower;
+            if (side) {
+                bool xFace = abs(n.x) > 0.5;
+                float u = (xFace ? vObj.z : vObj.x) + 0.5;          // 0..1 across the face
+                float v = vObj.y * uSize.y;                         // height in world units
+                float cols = 3.0, rowH = 0.32;
+                vec2 cell = vec2(floor(u * cols), floor(v / rowH));
+                vec2 f = vec2(fract(u * cols), fract(v / rowH));
+                float pane = step(0.2, f.x) * step(f.x, 0.8) * step(0.28, f.y) * step(f.y, 0.78);
+                pane *= step(0.3, v) * step(v, uSize.y - 0.12);   // no windows at street level or the roof edge
+                float r = hash21(cell + vec2(n.x * 7.0 + n.z * 13.0, uSeed * 3.1));
+                float on = step(r, uWin.a);
+                float flicker = 0.85 + 0.15 * sin(uTime * (1.0 + 3.0 * r) + r * 40.0);
+                base = mix(tower, vec3(0.10, 0.12, 0.18), pane);   // dark glass when off
+                emit = pane * on * uWin.rgb * flicker;
+                // a lit tower glows a little around its windows too
+                emit += uWin.rgb * uWin.a * uWin.a * 0.10 * (1.0 - pane);
+                // a thin lighter band at every floor
+                base += 0.04 * line(f.y - 0.05, 0.06) * (1.0 - pane);
+            } else if (n.y > 0.5) {
+                // roof: a darker square with a raised edge
+                float edge = max(abs(vObj.x), abs(vObj.z));
+                base = mix(tower * 0.6, tower * 1.3, step(0.42, edge));
+            }
+            shine = 70.0;
+        } else if (uStyle == 2) {
+            // ---- Grimoire standing on its tail: spine to the front (+z), covers on
+            // the left and right, pages at the back and top. Leather in the bar's
+            // state colour, gold trim, and a rune that glows with uWin.
+            float grain = 0.82 + 0.18 * vnoise(vec2(vObj.x + vObj.z, vObj.y * uSize.y) * 18.0 + uSeed);
+            vec3 leather = uColor.rgb * 0.78 * grain;
+            float v = vObj.y * uSize.y;
+            float pulse = 0.75 + 0.25 * sin(uTime * 2.2 + uSeed * 1.7);
+            base = leather;
+            if (n.z > 0.5) {
+                // spine: rounded shading, gold bands, a glowing rune plate in the middle
+                float u = vObj.x + 0.5;
+                base *= 0.65 + 0.35 * sin(u * 3.14159);
+                float bands = line(v - 0.22, 0.035) + line(v - 0.34, 0.02)
+                            + line(v - (uSize.y - 0.22), 0.035) + line(v - (uSize.y - 0.34), 0.02);
+                bands *= step(0.45, uSize.y);
+                base = mix(base, gold, clamp(bands, 0.0, 1.0));
+                float ph = min(0.55, uSize.y * 0.35);
+                vec2 p = vec2((u - 0.5) / 0.32, (v - uSize.y * 0.5) / (ph * 0.5));
+                if (abs(p.x) < 1.0 && abs(p.y) < 1.0 && uSize.y > 0.6) {
+                    // rune: a ring, a stem and a slash
+                    float glyph = max(line(length(p) - 0.55, 0.12),
+                                  max(line(p.x, 0.1) * step(abs(p.y), 0.9),
+                                      line(p.y - 0.9 * p.x, 0.12) * step(length(p), 0.55)));
+                    base = mix(base, gold * 0.5, glyph);
+                    emit += glyph * uWin.rgb * (0.25 + 1.1 * uWin.a * pulse);
+                }
+            } else if (side && abs(n.x) > 0.5) {
+                // front and back cover: gold frame and a diamond emblem
+                float u = (vObj.z + 0.5) * uSize.z, depth = uSize.z;
+                float e = min(min(u, depth - u), min(v, uSize.y - v));
+                float frame = step(0.045, e) * step(e, 0.075);
+                vec2 p = vec2(u - depth * 0.5, (v - uSize.y * 0.55) * 0.75);
+                float diamond = line(abs(p.x) + abs(p.y) - 0.16, 0.025) * step(0.5, uSize.y);
+                base = mix(base, gold, max(frame, diamond));
+                emit += (frame + diamond) * uWin.rgb * uWin.a * 0.55 * pulse;
+            } else if (n.z < -0.5) {
+                // fore-edge: cream pages with fine lines, framed by the covers
+                float edge = step(0.42, abs(vObj.x)) + step(v, 0.05) + step(uSize.y - 0.05, v);
+                vec3 pages = vec3(0.90, 0.84, 0.68) * (0.9 + 0.1 * sin(vObj.x * 160.0));
+                base = mix(pages, leather, clamp(edge, 0.0, 1.0));
+            } else if (n.y > 0.5) {
+                // top: pages inside, covers at the sides, spine at the front
+                float edge = step(0.42, abs(vObj.x)) + step(0.40, vObj.z);
+                vec3 pages = vec3(0.90, 0.84, 0.68) * (0.92 + 0.08 * sin(vObj.x * 160.0));
+                base = mix(pages, leather, clamp(edge, 0.0, 1.0));
+            }
+            // a sorted book shimmers with a soft magical glow
+            emit += uWin.rgb * uWin.a * uWin.a * 0.16 * pulse;
+            shine = 24.0;
+        } else if (uStyle == 3) {
+            // ---- Floor with a slowly turning magic circle: rings, a six-pointed
+            // star from six lines, and rune ticks around the edge.
+            vec2 w = vObj.xz * uSize.xz;
+            float R = min(uSize.x, uSize.z) * 0.82;
+            float d = length(w);
+            float a = atan(w.y, w.x) + uTime * 0.05;
+            float rings = line(d - R, 0.05) + line(d - R * 0.86, 0.035) + line(d - R * 0.42, 0.03);
+            float star = 0.0;
+            for (int k = 0; k < 6; k++) {
+                float th = float(k) * 1.0472 + uTime * 0.05;
+                star += line(dot(w, vec2(cos(th), sin(th))) - R * 0.43, 0.035);
+            }
+            star *= step(d, R * 0.86);
+            float seg = floor(a / 6.28318 * 36.0);
+            float tick = step(0.45, hash21(vec2(seg, 2.0))) * step(R * 0.88, d) * step(d, R * 0.98)
+                       * line(fract(a / 6.28318 * 36.0) - 0.5, 0.18);
+            float glowMask = clamp(rings + star + tick, 0.0, 1.0);
+            float pulse = 0.7 + 0.3 * sin(uTime * 1.3);
+            emit = glowMask * vec3(0.72, 0.48, 1.0) * 0.55 * pulse + glowMask * gold * 0.15;
+            shine = 8.0;
+        } else if (uStyle == 4) {
+            // ---- Street: dark asphalt, a dashed centre line in front of the
+            // towers (uWin.x = its z, in floor coordinates), pavement behind it.
+            vec2 w = vObj.xz * uSize.xz;
+            float grainA = 0.9 + 0.1 * hash21(floor(w * 9.0));
+            base = uColor.rgb * grainA;
+            float zl = uWin.x;
+            float dash = line(w.y - zl, 0.06) * step(0.5, fract(w.x * 0.5));
+            base = mix(base, vec3(0.85, 0.70, 0.20), dash);
+            base = mix(base, base * 1.45, step(w.y, zl - 0.9) * step(zl - 0.9 - uWin.y, w.y));   // pavement under the towers
+            shine = 30.0;
+        } else if (uStyle == 5) {
+            // ---- Arcade cabinet: a dark cabinet with a glowing marquee on top, a
+            // screen showing a little pixel sprite, and a control panel with two
+            // buttons. The screen glows in the bar's state colour (uWin.rgb);
+            // uWin.a = how bright it is, so a sorted cabinet's screen is fully lit.
+            vec3 body = mix(vec3(0.07, 0.03, 0.14), uColor.rgb, 0.12);
+            base = body;
+            float H = uSize.y;
+            float v = vObj.y * H;                                  // height in world units
+            // the parts scale down on short cabinets so they still fit
+            float mq = min(0.20, H * 0.16);                        // marquee height
+            float sTop = H - mq - min(0.08, H * 0.05);
+            float sH = clamp(H * 0.38, 0.12, 0.85);                // screen height
+            float sBot = max(sTop - sH, H * 0.22);
+            float pBot = max(sBot - min(0.12, H * 0.08), 0.0);     // control panel below the screen
+            if (side) {
+                bool xFace = abs(n.x) > 0.5;
+                float u = (xFace ? vObj.z : vObj.x) + 0.5;          // 0..1 across the face
+                float uw = u * (xFace ? uSize.z : uSize.x);         // across, in world units
+                float fw = xFace ? uSize.z : uSize.x;
+                // marquee: a glowing magenta strip with a brighter centre line
+                float marquee = step(H - mq, v);
+                emit += marquee * vec3(1.0, 0.2, 0.7) * (0.55 + 0.45 * line(v - (H - mq * 0.5), mq * 0.12));
+                // neon trim along the vertical edges of each face
+                float trim = (1.0 - smoothstep(0.0, 0.035, min(uw, fw - uw)));
+                emit += trim * vec3(0.5, 0.35, 1.0) * 0.6;
+                if (!xFace) {
+                    // the screen, inset from the sides, with a bezel
+                    float inX = step(0.12, u) * step(u, 0.88);
+                    float scr = inX * step(sBot, v) * step(v, sTop);
+                    float bezel = step(0.07, u) * step(u, 0.93) * step(sBot - 0.03, v) * step(v, sTop + 0.03) - scr;
+                    base = mix(base, vec3(0.01, 0.01, 0.02), clamp(scr + bezel, 0.0, 1.0));
+                    // a little 5 x 5 sprite, mirrored like an arcade alien
+                    vec2 sp = vec2((u - 0.12) / 0.76, (v - sBot) / max(sTop - sBot, 0.01));
+                    vec2 px = floor((sp - 0.2) / 0.6 * 5.0);
+                    float inSprite = step(0.0, px.x) * step(px.x, 4.0) * step(0.0, px.y) * step(px.y, 4.0);
+                    float on = step(0.45, hash21(vec2(abs(px.x - 2.0), px.y) + uSeed));
+                    float scan = 0.82 + 0.18 * sin(v * 160.0 - uTime * 8.0);
+                    float glow = 0.25 + 0.75 * uWin.a;
+                    emit += scr * uWin.rgb * glow * scan * (0.35 + 0.65 * inSprite * on);
+                    // control panel: a lighter strip with two round buttons
+                    float panel = step(pBot, v) * step(v, sBot - 0.03) * step(0.07, u) * step(u, 0.93);
+                    base = mix(base, vec3(0.22, 0.12, 0.35), panel);
+                    float bv = (pBot + sBot - 0.03) * 0.5;
+                    float b1 = (1.0 - smoothstep(0.02, 0.035, length(vec2((u - 0.33) * fw, v - bv))));
+                    float b2 = (1.0 - smoothstep(0.02, 0.035, length(vec2((u - 0.62) * fw, v - bv))));
+                    emit += panel * (b1 * vec3(1.0, 0.25, 0.3) + b2 * vec3(0.2, 0.8, 1.0)) * 0.9;
+                    // coin door low on tall cabinets: two glowing coin slots
+                    float cv = min(pBot * 0.4, 0.7);
+                    float slot = (step(abs(u - 0.4), 0.035) + step(abs(u - 0.6), 0.035)) * step(abs(v - cv), 0.07) * step(0.5, pBot);
+                    emit += slot * vec3(1.0, 0.55, 0.15) * 0.8;
+                }
+            } else if (n.y > 0.5) {
+                // top: dark with a glowing rim
+                float edge = max(abs(vObj.x), abs(vObj.z));
+                emit += smoothstep(0.43, 0.5, edge) * vec3(1.0, 0.2, 0.7) * 0.6;
+            }
+            shine = 60.0;
+        } else if (uStyle == 6) {
+            // ---- Neon grid floor: dark ground with glowing magenta lines that
+            // roll slowly towards the viewer, fading into the distance.
+            vec2 w = vObj.xz * uSize.xz;
+            vec2 g = abs(fract(vec2(w.x, w.y - uTime * 0.6)) - 0.5);
+            float gl = (1.0 - smoothstep(0.0, 0.035, 0.5 - max(g.x, g.y)));
+            float fade = smoothstep(-uSize.z, uSize.z * 0.3, w.y);  // dimmer at the back
+            base = uColor.rgb;
+            emit = gl * mix(vec3(0.35, 0.10, 0.55), vec3(1.0, 0.25, 0.75), fade) * (0.45 + 0.55 * fade);
+            shine = 60.0;
+        }
+
         vec3 N = normalize(vNormal);
+        // a see-through box also shows its inside (back) faces: flip their normal
+        if (!gl_FrontFacing) N = -N;
         vec3 L = normalize(uLightPosition - vPosition);   // to the light
         vec3 V = normalize(-vPosition);                    // to the eye (eye is at the origin)
         vec3 H = normalize(L + V);                         // halfway vector
@@ -66,13 +299,224 @@
         // diffuse: brighter when the surface faces the light (Lambert)
         // specular: shiny highlight where the halfway vector lines up with the normal (Blinn-Phong)
         float kd = max(dot(L, N), 0.0);
-        float ks = (kd > 0.0) ? pow(max(dot(N, H), 0.0), uShininess) : 0.0;
+        float ks = (kd > 0.0) ? pow(max(dot(N, H), 0.0), shine) : 0.0;
 
-        vec3 ambient  = ambientStrength * uColor.rgb;
-        vec3 diffuse  = kd * lightColor * uColor.rgb * 0.85;
+        vec3 ambient  = ambientStrength * base;
+        vec3 diffuse  = kd * lightColor * base * 0.85;
         vec3 specular = ks * specularColor;
 
-        fColor = vec4(ambient + diffuse + specular, uColor.a);
+        // picked bar: a little brighter in its own colour, plus a thin warm rim
+        // at the silhouette (pow keeps the rim off the flat side faces)
+        float rim = 1.0 - max(dot(N, V), 0.0);
+        vec3 glow = uHighlight * (0.22 * base + 0.25 * highlightColor * pow(rim, 6.0));
+
+        fColor = vec4(ambient + diffuse + specular + glow + emit, uColor.a);
+    }
+    </script>
+
+    <!-- =====================================================================
+         Shader 2 of 3: the background. One triangle that covers the whole
+         screen is made from gl_VertexID, so it needs no vertex buffer.
+         The fragment shader draws one of four themes entirely from math
+         (gradients, hashes and noise, no images): day studio, retro arcade,
+         night city and wizard's library.
+         ===================================================================== -->
+    <script id="bg-vertex-shader" type="x-shader/x-vertex">
+    #version 300 es
+
+    out vec2 vUV;   // 0..1 across the screen
+
+    void main()
+    {
+        // vertex 0 -> (-1,-1), 1 -> (3,-1), 2 -> (-1,3): one big triangle over the screen
+        vec2 p = vec2(float((gl_VertexID & 1) << 2) - 1.0, float((gl_VertexID & 2) << 1) - 1.0);
+        vUV = 0.5 * (p + 1.0);
+        gl_Position = vec4(p, 0.999, 1.0);   // far back, behind everything
+    }
+    </script>
+
+    <script id="bg-fragment-shader" type="x-shader/x-fragment">
+    #version 300 es
+    precision highp float;
+
+    in vec2 vUV;
+
+    uniform int uTheme;           // 0 day studio, 1 retro arcade, 2 night city, 3 wizard's library
+    uniform vec3 uTopColor;
+    uniform vec3 uBottomColor;
+    uniform vec3 uGlowColor;      // soft spotlight behind the bars
+    uniform float uTime;          // seconds, animates stars, windows, candles and the arcade grid
+    uniform vec2 uResolution;     // canvas size in pixels
+
+    out vec4 fColor;
+
+    // cheap 2D hash: a "random" number from 0 to 1 for each grid cell
+    float hash(vec2 p)
+    {
+        return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+    }
+
+    // value noise: hashes at the cell corners, blended smoothly
+    float noise(vec2 p)
+    {
+        vec2 i = floor(p), f = fract(p);
+        vec2 u = f * f * (3.0 - 2.0 * f);
+        return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), u.x),
+                   mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x), u.y);
+    }
+
+    // Round dots scattered on a grid of cells (stars and sparkles).
+    // About `density` of the cells hold one dot at a random spot; h returns the
+    // cell's random number so callers can vary each dot.
+    float dots(vec2 pixel, float cell, float density, float radius, float seed, out float h)
+    {
+        vec2 p = pixel / cell;
+        vec2 c = floor(p);
+        h = hash(c + seed);
+        if (h < 1.0 - density) return 0.0;
+        vec2 centre = 0.25 + 0.5 * vec2(hash(c + seed + 3.7), hash(c + seed + 9.1));
+        return (1.0 - smoothstep(radius * 0.3, radius, length(fract(p) - centre)));
+    }
+
+    // Night city: one row of buildings. Returns 1 inside a building; win is set
+    // to how bright the window at this point is (0 = dark or wall).
+    float skyline(vec2 q, float columns, float base, float height, float seed, out float win)
+    {
+        float x = q.x * columns;
+        float col = floor(x);
+        float top = base + height * (0.25 + 0.75 * hash(vec2(col, seed)));
+        float fx = fract(x);
+        float inside = step(q.y, top) * step(0.06, fx) * step(fx, 0.94);
+        vec2 w = vec2(fx * 4.0, (top - q.y) * columns * 3.0);
+        vec2 wc = floor(w) + vec2(col * 7.0, seed);
+        vec2 wf = fract(w);
+        float pane = step(0.3, wf.x) * step(wf.x, 0.75) * step(0.35, wf.y) * step(wf.y, 0.8);
+        float lit = step(0.55, hash(wc));
+        float flicker = 0.75 + 0.25 * sin(uTime * (0.5 + 2.0 * hash(wc + 1.3)) + 6.0 * hash(wc + 2.1));
+        win = inside * pane * lit * flicker * step(1.0, w.y);
+        return inside;
+    }
+
+    void main()
+    {
+        float aspect = uResolution.x / uResolution.y;
+        vec2 q = vec2(vUV.x * aspect, vUV.y);           // square units: 1 = screen height
+        vec2 pixel = vUV * uResolution;
+        float h;
+
+        // every theme starts from a vertical gradient and a soft glow behind the bars
+        vec3 color = mix(uBottomColor, uTopColor, smoothstep(0.0, 1.0, vUV.y));
+        vec2 d = (vUV - vec2(0.5, 0.55)) * vec2(1.0, 1.6);
+        color += uGlowColor * exp(-4.0 * dot(d, d));
+
+        if (uTheme == 1) {
+            // ---- Retro arcade (synthwave): stars, a striped sunset sun, neon
+            // mountains on the horizon and a perspective grid rolling towards us
+            float hz = 0.42;                                       // horizon height
+            color += dots(pixel, 11.0, 0.02, 0.18, 4.0, h) * smoothstep(0.55, 0.95, vUV.y) * (0.6 + 0.4 * sin(uTime * 2.0 + h * 30.0));
+            vec2 sc = q - vec2(0.5 * aspect, hz + 0.13);
+            float sun = (1.0 - smoothstep(0.2, 0.205, length(sc)));
+            float stripes = step(0.0, sc.y) + step(0.45, fract((sc.y + uTime * 0.02) * 26.0)) * smoothstep(-0.2, 0.05, sc.y);
+            sun *= clamp(stripes, 0.0, 1.0) * step(hz, q.y);
+            vec3 sunColor = mix(vec3(1.0, 0.25, 0.55), vec3(1.0, 0.85, 0.25), smoothstep(-0.15, 0.2, sc.y));
+            color = mix(color, sunColor, sun);
+            color += vec3(1.0, 0.3, 0.6) * 0.25 * exp(-12.0 * dot(sc, sc));
+            // mountains: a jagged line from noise, filled dark, with a neon outline
+            float ridge = hz + 0.03 + 0.09 * noise(vec2(q.x * 3.0, 1.0)) + 0.04 * noise(vec2(q.x * 9.0, 5.0));
+            float inside = step(q.y, ridge) * step(hz, q.y);
+            color = mix(color, vec3(0.06, 0.02, 0.12), inside);
+            color += vec3(0.2, 0.9, 1.0) * (1.0 - smoothstep(0.0, 0.004, abs(q.y - ridge))) * step(hz, q.y);
+            // the ground below the horizon: perspective grid lines
+            if (q.y < hz) {
+                float depth = 0.06 / max(hz - q.y, 0.001);
+                // lines a fixed number of pixels wide (fwidth = change per pixel)
+                float zv = depth - uTime * 0.8, xv = (q.x - 0.5 * aspect) * depth * 2.0;
+                float zl = 1.0 - smoothstep(0.0, 1.5 * fwidth(zv), abs(fract(zv + 0.5) - 0.5));
+                float xl = 1.0 - smoothstep(0.0, 1.5 * fwidth(xv), abs(fract(xv + 0.5) - 0.5));
+                float fade = smoothstep(0.0, 0.25, hz - q.y);
+                color = mix(vec3(0.05, 0.0, 0.10), vec3(0.12, 0.02, 0.18), fade);
+                color += vec3(1.0, 0.2, 0.75) * max(zl, xl) * fade;
+            }
+            color += vec3(1.0, 0.35, 0.7) * (1.0 - smoothstep(0.0, 0.006, abs(q.y - hz))) * 0.8;   // horizon line
+        } else if (uTheme == 2) {
+            // ---- Night city: moon, a few stars, two rows of buildings with lit windows
+            vec2 m = q - vec2(0.17 * aspect, 0.82);
+            color += vec3(0.9, 0.9, 0.8) * (1.0 - smoothstep(0.048, 0.052, length(m)));
+            color += vec3(0.25, 0.22, 0.30) * exp(-40.0 * dot(m, m));
+            color += dots(pixel, 13.0, 0.015, 0.2, 2.0, h) * smoothstep(0.6, 0.9, vUV.y) * 0.8;
+            float wFar, wNear;
+            float far = skyline(q + vec2(0.31, 0.0), 9.0, 0.36, 0.20, 1.0, wFar);
+            color = mix(color, vec3(0.12, 0.10, 0.24), far);
+            color += wFar * vec3(0.9, 0.7, 0.4) * 0.45;
+            float nearB = skyline(q, 5.0, 0.32, 0.28, 7.0, wNear);
+            color = mix(color, vec3(0.05, 0.05, 0.12), nearB);
+            color += wNear * vec3(1.0, 0.82, 0.45) * 0.9;
+        } else if (uTheme == 3) {
+            // ---- Wizard's library: shelves of books, candle glow, drifting golden sparkles
+            float rowH = 0.15;
+            float row = floor(q.y / rowH);
+            float fy = fract(q.y / rowH);
+            float xs = q.x * 26.0 + row * 13.7;
+            float book = floor(xs);
+            float hb = hash(vec2(book, row));
+            float bookTop = 0.12 + 0.84 * (0.6 + 0.4 * hb);
+            vec3 palette[5] = vec3[5](vec3(0.45, 0.10, 0.09), vec3(0.12, 0.30, 0.16), vec3(0.12, 0.17, 0.38),
+                                      vec3(0.55, 0.38, 0.12), vec3(0.30, 0.12, 0.32));
+            vec3 bookColor = palette[int(floor(hash(vec2(book, row + 0.5)) * 5.0))];
+            float isBook = step(0.12, fy) * step(fy, bookTop) * step(0.08, fract(xs));
+            float band = (1.0 - smoothstep(0.0, 0.02, abs(fy - (0.12 + 0.7 * (bookTop - 0.12)))));
+            vec3 shelfColor = mix(vec3(0.07, 0.04, 0.02), bookColor * 0.55 + band * vec3(0.35, 0.27, 0.08), isBook);
+            shelfColor = mix(shelfColor, vec3(0.30, 0.18, 0.09), step(fy, 0.1));     // the shelf board
+            color = mix(color, shelfColor, 0.85);
+            // candles: warm pools of light that flicker
+            for (int k = 0; k < 3; k++) {
+                float fk = float(k);
+                vec2 cp = vec2((0.15 + 0.35 * fk) * aspect, 0.78 - 0.08 * mod(fk, 2.0));
+                float flick = 0.8 + 0.12 * sin(uTime * 11.0 + fk * 3.1) + 0.08 * noise(vec2(uTime * 4.0, fk));
+                vec2 dc = (q - cp) * vec2(1.0, 0.8);
+                color += vec3(1.0, 0.62, 0.25) * 0.35 * flick * exp(-18.0 * dot(dc, dc));
+                color += vec3(1.0, 0.85, 0.5) * (1.0 - smoothstep(0.006, 0.012, length(q - cp))) * flick;
+            }
+            // sparkles rise slowly and twinkle
+            float sp = dots(pixel + vec2(0.0, -uTime * 18.0), 42.0, 0.09, 0.14, 6.0, h);
+            color += sp * (0.5 + 0.5 * sin(uTime * 3.0 + h * 40.0)) * vec3(1.0, 0.85, 0.4);
+            // darken the edges (vignette) so the bars stand out
+            color *= 0.55 + 0.45 * (1.0 - smoothstep(0.2, 1.2, length((vUV - 0.5) * vec2(1.3, 1.6))));
+        }
+        fColor = vec4(color, 1.0);
+    }
+    </script>
+
+    <!-- =====================================================================
+         Shader 3 of 3: picking. Draws every bar in a flat, unique "ID colour"
+         into an off-screen framebuffer; picking.js reads back the pixel under
+         the mouse with gl.readPixels() to find which bar was clicked.
+         ===================================================================== -->
+    <script id="pick-vertex-shader" type="x-shader/x-vertex">
+    #version 300 es
+
+    layout(location = 0) in vec4 aPosition;
+
+    uniform mat4 uModelView;
+    uniform mat4 uProjection;
+
+    void main()
+    {
+        gl_Position = uProjection * uModelView * aPosition;
+    }
+    </script>
+
+    <script id="pick-fragment-shader" type="x-shader/x-fragment">
+    #version 300 es
+    precision mediump float;
+
+    uniform vec4 uPickColor;   // the bar's pick code: red = low byte, green = high byte
+
+    out vec4 fColor;
+
+    void main()
+    {
+        fColor = uPickColor;
     }
     </script>
 
@@ -81,8 +525,13 @@
     <script src="Common/initShaders.js"></script>
     <script src="js/geometry.js"></script>
     <script src="js/sorts.js"></script>
+    <script src="js/arrays.js"></script>
     <script src="js/camera.js"></script>
     <script src="js/animator.js"></script>
+    <script src="js/audio.js"></script>
+    <script src="js/picking.js"></script>
+    <script src="js/quiz.js"></script>
+    <script src="js/chart.js"></script>
     <script src="js/panel.js"></script>
     <script src="js/controls.js"></script>
     <script src="js/main.js"></script>
@@ -92,42 +541,120 @@
     <!-- Title bar -->
     <header>
         <h1>Sorting Algorithms in 3D</h1>
-        <span class="subtitle">CMPSC 457 Final Project · GA2 prototype</span>
+        <span class="subtitle">CMPSC 457 Final Project</span>
     </header>
 
     <main>
         <!-- 3D view: the WebGL canvas plus text overlays drawn on top of it -->
         <section class="viewport">
             <canvas id="gl-canvas" aria-label="3D view of the array being sorted"></canvas>
+            <!-- value labels above the bars and index labels below them (placed by panel.js) -->
+            <div id="labels" class="labels" aria-hidden="true"></div>
+            <!-- race mode: a name tag in front of each lane -->
+            <div id="lane-tags" class="labels" aria-hidden="true" hidden></div>
             <div class="overlay top-left">
                 <div id="status" class="status"></div>
             </div>
             <div class="overlay top-right">
                 <span id="view-mode" class="badge"></span>
             </div>
+            <!-- live comparison chart (G): comparisons so far for every algorithm (chart.js) -->
+            <div id="chart" class="chart-card" hidden>
+                <div class="chart-title">Comparisons so far, all five algorithms on these numbers</div>
+                <canvas id="chart-canvas"></canvas>
+            </div>
+            <!-- quiz mode (Q): predict the next move (quiz.js) -->
+            <div id="quiz" class="quiz" hidden>
+                <div id="quiz-question"></div>
+                <div class="quiz-buttons">
+                    <button id="quiz-a" hidden></button>
+                    <button id="quiz-b" hidden></button>
+                    <span id="quiz-score" class="quiz-score"></span>
+                </div>
+            </div>
+            <div id="caption" class="caption" hidden></div>
             <div class="overlay bottom-left help">
-                Drag: orbit · Wheel: zoom · Space: play/pause · →: step · R: shuffle ·
-                1–4: algorithm · O: front view · C: reset camera · +/−: speed
+                Click a bar: pick · Drag: orbit · Wheel: zoom · Space: play/pause · → / ←: step · Shift+← →: select bar ·
+                R: shuffle · 1–5: algorithm · 6: race · Q: quiz · G: chart · O: front view · C: reset camera ·
+                T: see-through · L: labels · M: sound · B: background · +/−: speed
             </div>
         </section>
 
-        <!-- Side panel: pseudocode (filled in by panel.js), counters and colour legend -->
+        <!-- Side panel: pseudocode, counters, the user's own numbers, the picked bar,
+             display and sound options, and the colour legend (filled in by panel.js) -->
         <aside class="panel">
             <h2 id="algo-name">Bubble sort</h2>
             <ol id="pseudocode" class="pseudocode" start="0"></ol>
 
+            <!-- race mode (6): one row per lane; the menus choose which two algorithms race -->
+            <div id="race-board" class="race-board" hidden>
+                <table>
+                    <thead><tr><th>Lane</th><th>Algorithm</th><th>Compares</th><th>Progress</th><th></th></tr></thead>
+                    <tbody id="race-rows"></tbody>
+                </table>
+            </div>
+
             <div class="stats">
                 <div><span class="label">Comparisons</span><span id="stat-comparisons" class="value">0</span></div>
-                <div><span class="label">Swaps</span><span id="stat-swaps" class="value">0</span></div>
+                <div><span id="stat-swaps-label" class="label">Swaps</span><span id="stat-swaps" class="value">0</span></div>
                 <div><span class="label">Step</span><span id="stat-step" class="value">0 / 0</span></div>
             </div>
 
+            <!-- Improvement 1: type your own numbers, or pick a preset -->
+            <section class="card">
+                <h3>Numbers to sort</h3>
+                <form id="values-form" class="values-form" autocomplete="off">
+                    <input id="values-input" type="text" inputmode="numeric"
+                           placeholder="e.g. 5, 2, 9, 1" aria-label="Your own numbers, separated by commas">
+                    <button id="btn-values" type="submit">Use</button>
+                </form>
+                <div id="values-message" class="hint">2–40 whole numbers from 1 to 99, separated by commas or spaces.</div>
+                <label class="row">Preset
+                    <select id="preset-select">
+                        <option value="random">Random</option>
+                        <option value="reversed">Reversed (worst case)</option>
+                        <option value="nearly">Nearly sorted</option>
+                        <option value="few">Few unique values</option>
+                        <option value="sorted">Already sorted (best case)</option>
+                    </select>
+                </label>
+            </section>
+
+            <!-- Picking: information about the bar the user clicked -->
+            <section class="card" id="pick-card">
+                <h3>Selected bar</h3>
+                <div id="pick-info" class="pick-info">Click a bar (or press Shift + → ) to see its value, index and history.</div>
+            </section>
+
+            <!-- Display, learning and sound options (each one also has a key) -->
+            <section class="card">
+                <h3>Display, learning and sound</h3>
+                <label class="check"><input type="checkbox" id="opt-quiz"> Quiz mode: predict the next move (Q)</label>
+                <label class="check"><input type="checkbox" id="opt-chart"> Live comparison chart (G)</label>
+                <label class="check"><input type="checkbox" id="opt-blend" checked> See-through unsorted bars (T)</label>
+                <label class="check"><input type="checkbox" id="opt-labels" checked> Value and index labels (L)</label>
+                <label class="check"><input type="checkbox" id="opt-sound" checked> Sound on compare and swap (M)</label>
+                <label class="check"><input type="checkbox" id="opt-music"> Background music (changes with the theme)</label>
+                <label class="row">Volume <input id="volume-slider" type="range" min="0" max="100" step="5"></label>
+                <label class="row">Background (B)
+                    <select id="theme-select">
+                        <option value="day">Day studio</option>
+                        <option value="arcade">Retro arcade</option>
+                        <option value="city">Night city</option>
+                        <option value="library">Wizard's library</option>
+                    </select>
+                </label>
+            </section>
+
             <ul class="legend">
-                <li><span class="chip" style="background:#4d8fe6"></span>Not sorted yet</li>
-                <li><span class="chip" style="background:#ff8c1f"></span>Being compared / swapped</li>
-                <li><span class="chip" style="background:#1c2e70"></span>In final place</li>
+                <li><span class="chip chip-clear" style="background:#4d8fe6"></span>Not sorted yet (see-through)</li>
+                <li><span class="chip" style="background:#ff8c1f"></span>Being compared / swapped / moved</li>
+                <li><span class="chip" style="background:#1c2e70"></span>In final place (solid)</li>
                 <li><span class="chip" style="background:#9e5cdb"></span>Pivot (quick sort)</li>
-                <li><span class="chip" style="background:#a8b8cc"></span>Outside current range (quick sort)</li>
+                <li><span class="chip" style="background:#ed5499"></span>Smallest so far (selection)</li>
+                <li class="levels"><span class="chip" style="background:#29a899"></span><span class="chip" style="background:#66b842"></span><span class="chip" style="background:#f2bd2e"></span><span class="chip" style="background:#eb6b9e"></span>Merge sort: rows forward = depth 1, 2, 3, 4</li>
+                <li><span class="chip chip-faint" style="background:#8094b8"></span>Outside current range (quick, merge)</li>
+                <li><span class="chip chip-ring"></span>Selected bar (picking)</li>
             </ul>
         </aside>
     </main>
@@ -140,6 +667,8 @@
             <button data-algo="insertion">2 Insertion</button>
             <button data-algo="selection">3 Selection</button>
             <button data-algo="quick">4 Quick</button>
+            <button data-algo="merge">5 Merge</button>
+            <button id="btn-race" title="Two algorithms race side by side on the same numbers (6)">6 Race</button>
         </div>
         <div class="group">
             <label for="size-slider" class="group-label">Size <span id="size-value"></span></label>
@@ -148,8 +677,9 @@
             <input id="speed-slider" type="range" min="1" max="10" step="1">
         </div>
         <div class="group">
+            <button id="btn-back" title="Step back (←)">← Back</button>
             <button id="btn-play" class="primary">Play</button>
-            <button id="btn-step">Step →</button>
+            <button id="btn-step" title="Step forward (→)">Step →</button>
             <button id="btn-restart">Restart</button>
             <button id="btn-shuffle">Shuffle</button>
         </div>
