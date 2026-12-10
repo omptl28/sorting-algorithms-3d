@@ -9,7 +9,12 @@
 //   { type: "swap",    i, j, line }   two bars exchange places
 //   { type: "sorted",  i, line }      bar at index i is in its final place
 //   { type: "pivot",   i, line }      quick sort: bar at index i is the pivot
-//   { type: "range",   lo, hi, line } quick sort: now working on a[lo..hi]
+//   { type: "range",   lo, hi, line } quick / merge sort: now working on a[lo..hi]
+//   { type: "split",   lo, hi, mid, level, line } merge sort: bars a[lo..hi] come forward
+//                                     from row "level" to row level + 1 (one row nearer the viewer)
+//   { type: "move",    from, to, level, line } merge sort: while merging, the bar in row
+//                                     "level" at index "from" moves back to row level - 1, index "to"
+//   compare steps of merge sort also carry "row": the row the two bars are in
 //   { type: "done" }                  everything is sorted
 //
 // "line" is the pseudocode line (0-based) to highlight while the step plays.
@@ -136,6 +141,57 @@ const Sorts = (function () {
         return { steps, result: a };
     }
 
+    // Merge sort (top-down), drawn as rows coming FORWARD. Row 0 is the array.
+    // To sort a[lo..hi] (sitting in row d): the bars come forward to row d + 1,
+    // the left half is sorted there (it comes forward again, and again, down to
+    // single bars), then the right half, then the two sorted halves are merged
+    // BACK into row d: the smaller front value moves back first. So the deeper
+    // the recursion, the nearer the bars are to the viewer. Bars are only
+    // "sorted" during the last (whole-array) merge into row 0.
+    function merge(input) {
+        const a = input.slice();
+        const steps = [];
+        const n = a.length;
+
+        function ms(lo, hi, level) {
+            if (lo >= hi) return;
+            const mid = (lo + hi) >> 1;
+            steps.push({ type: "range", lo, hi, line: 0 });
+            steps.push({ type: "split", lo, hi, mid, level, line: 2 });
+            ms(lo, mid, level + 1);
+            ms(mid + 1, hi, level + 1);
+            steps.push({ type: "range", lo, hi, mid, line: 5 });
+            const merged = [];
+            const last = level === 0;
+            // move the bar at index k (row level + 1) back to the next free place in row "level"
+            const back = (k, line) => {
+                const to = lo + merged.length;
+                steps.push({ type: "move", from: k, to, level: level + 1, line });
+                merged.push(a[k]);
+                if (last) steps.push({ type: "sorted", i: to, line });
+            };
+            let i = lo, j = mid + 1;
+            while (i <= mid && j <= hi) {
+                steps.push({ type: "compare", i, j, row: level + 1, line: 6 });
+                if (a[i] <= a[j]) back(i++, 7);     // <= keeps equal values in order (stable)
+                else back(j++, 7);
+            }
+            while (i <= mid) back(i++, 8);
+            while (j <= hi) back(j++, 8);
+            for (let k = 0; k < merged.length; k++) a[lo + k] = merged[k];
+        }
+
+        if (n === 1) steps.push({ type: "sorted", i: 0, line: 1 });
+        ms(0, n - 1, 0);
+        steps.push({ type: "done" });
+        return { steps, result: a };
+    }
+
+    // How many rows merge sort comes forward for n bars (the recursion depth).
+    function mergeLevels(n) {
+        return n <= 1 ? 0 : Math.ceil(Math.log2(n));
+    }
+
     // Pseudocode shown in the side panel; "line" in each step indexes into these.
     const pseudocode = {
         bubble: [
@@ -174,6 +230,17 @@ const Sorts = (function () {
             "  swap(a[i], a[hi]); mark a[i]",
             "  quickSort(lo, i-1)",
             "  quickSort(i+1, hi)"
+        ],
+        merge: [
+            "mergeSort(lo, hi):",
+            "  if lo >= hi: return",
+            "  bring a[lo..hi] one row forward",
+            "  mergeSort(lo, mid)    left half first",
+            "  mergeSort(mid+1, hi)  then right half",
+            "  merge the halves one row back:",
+            "    compare the two front values",
+            "    the smaller one moves back",
+            "    move the leftovers back"
         ]
     };
 
@@ -181,8 +248,57 @@ const Sorts = (function () {
         bubble: "Bubble sort",
         insertion: "Insertion sort",
         selection: "Selection sort",
-        quick: "Quick sort"
+        quick: "Quick sort",
+        merge: "Merge sort"
     };
+
+    // Quiz mode: before a compare step plays, ask what happens next.
+    // a = values in the array right now (a[k] = value at index k), step = the
+    // compare step. Returns { question, options: [two strings], answer: 0 or 1,
+    // explain } where explain says why the answer is right.
+    function quizQuestion(algorithm, step, a) {
+        const x = a[step.i], y = a[step.j];
+        switch (algorithm) {
+            case "bubble":
+            case "insertion": {
+                const swap = x > y;
+                return {
+                    question: `Compare a[${step.i}] = ${x} and a[${step.j}] = ${y}. Will they swap?`,
+                    options: ["Yes, swap", "No swap"], answer: swap ? 0 : 1,
+                    explain: swap ? `${x} > ${y}, so they are out of order and swap.`
+                                  : `${x} ≤ ${y}, so they are already in order.`
+                };
+            }
+            case "selection": {
+                const newMin = y < x;
+                return {
+                    question: `The smallest so far is a[${step.i}] = ${x}. Is a[${step.j}] = ${y} a new minimum?`,
+                    options: ["Yes, new minimum", "No"], answer: newMin ? 0 : 1,
+                    explain: newMin ? `${y} < ${x}, so a[${step.j}] becomes the new minimum.`
+                                    : `${y} ≥ ${x}, so the minimum stays a[${step.i}].`
+                };
+            }
+            case "quick": {
+                const left = x < y;
+                return {
+                    question: `The pivot is ${y}. Does a[${step.i}] = ${x} go to the left (smaller) side?`,
+                    options: ["Yes, left side", "No, stays right"], answer: left ? 0 : 1,
+                    explain: left ? `${x} < ${y}, so it belongs left of the pivot.`
+                                  : `${x} ≥ ${y}, so it stays on the right of the pivot.`
+                };
+            }
+            case "merge": {
+                const leftFirst = x <= y;
+                return {
+                    question: `Merging: left front is ${x}, right front is ${y}. Which moves back first?`,
+                    options: [`Left (${x})`, `Right (${y})`], answer: leftFirst ? 0 : 1,
+                    explain: leftFirst ? `${x} ≤ ${y}, so the left value moves back first.`
+                                       : `${y} < ${x}, so the right value moves back first.`
+                };
+            }
+        }
+        return null;
+    }
 
     // Run the chosen sort on a copy of the values and return its list of steps.
     function record(algorithm, values) {
@@ -191,9 +307,13 @@ const Sorts = (function () {
             case "insertion": return insertion(values);
             case "selection": return selection(values);
             case "quick":     return quick(values);
+            case "merge":     return merge(values);
             default: throw new Error("Unknown algorithm: " + algorithm);
         }
     }
 
-    return { record, pseudocode, names };
+    // the order of the algorithm buttons (keys 1-5)
+    const order = ["bubble", "insertion", "selection", "quick", "merge"];
+
+    return { record, pseudocode, names, order, quizQuestion, mergeLevels };
 })();

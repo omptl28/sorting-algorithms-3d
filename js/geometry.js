@@ -98,5 +98,24 @@ const Geometry = (function () {
         return { positions, normals };
     }
 
-    return { box, pyramid, floorQuad, grid };
+    // The 12 edges of the same unit box, drawn with gl.LINES (24 vertices).
+    // Scaled a little larger than a bar, it makes the gold frame around the
+    // bar the user picked.
+    function boxEdges() {
+        const c = [
+            [-0.5, 0,  0.5], [0.5, 0,  0.5], [0.5, 0, -0.5], [-0.5, 0, -0.5],   // bottom corners
+            [-0.5, 1,  0.5], [0.5, 1,  0.5], [0.5, 1, -0.5], [-0.5, 1, -0.5]    // top corners
+        ];
+        const edges = [[0, 1], [1, 2], [2, 3], [3, 0],     // bottom square
+                       [4, 5], [5, 6], [6, 7], [7, 4],     // top square
+                       [0, 4], [1, 5], [2, 6], [3, 7]];    // four uprights
+        const positions = [];
+        edges.forEach(([a, b]) => {
+            positions.push(vec4(c[a][0], c[a][1], c[a][2], 1), vec4(c[b][0], c[b][1], c[b][2], 1));
+        });
+        const normals = positions.map(() => vec3(0, 1, 0));   // unused: lines are not lit
+        return { positions, normals };
+    }
+
+    return { box, pyramid, floorQuad, grid, boxEdges };
 })();
